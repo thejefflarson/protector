@@ -10,7 +10,7 @@
 //! stay SERVER-DERIVED (see `view_model::props::status`) — the client only switches on the token.
 //! SSR/hydration of the strip (to close the pre-fetch blank) is a noted follow-up (ADR-0027).
 
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use super::view_model::props::Tab;
 
@@ -21,7 +21,7 @@ use super::view_model::props::Tab;
 ///
 /// `cluster` is the only body-independent datum the shell needs (the `<title>`); the full
 /// `StatusStripProps` is no longer required here — the strip is client-rendered from the JSON.
-pub fn page(cluster: &str, tab: Tab) -> Markup {
+pub fn page(cluster: &str, tab: Tab) -> Html {
     html! {
         (DOCTYPE)
         html lang="en" {
