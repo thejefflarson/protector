@@ -128,6 +128,8 @@ pub use parse::parse_incident_decision;
 pub(crate) use parse::is_hard_parse_failure;
 
 #[cfg(test)]
+mod bench_prompts_tests;
+#[cfg(test)]
 mod fixtures;
 #[cfg(test)]
 mod mod_tests;
