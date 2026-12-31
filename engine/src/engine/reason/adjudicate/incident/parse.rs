@@ -121,16 +121,14 @@ fn parse_contain(object: &Value) -> Option<Vec<String>> {
 
 /// Normalize one `contain` element before the membership check: trim surrounding
 /// whitespace, then strip an echoed `<<< >>>` fence (the model copies the fenced node key
-/// verbatim from the menu; a small model sometimes echoes the fence delimiters too).
+/// from the menu, often dropping a bracket, so any run of them is stripped). The exact-match
+/// membership check that follows is what grounds the key, so this cannot admit a new node.
 fn normalize(raw: &str) -> String {
-    let mut s = raw.trim();
-    if let Some(rest) = s.strip_prefix("<<<") {
-        s = rest;
-    }
-    if let Some(rest) = s.strip_suffix(">>>") {
-        s = rest;
-    }
-    s.trim().to_string()
+    raw.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]

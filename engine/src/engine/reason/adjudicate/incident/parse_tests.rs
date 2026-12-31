@@ -136,6 +136,24 @@ fn fenced_and_padded_node_key_normalizes_and_matches() {
     );
 }
 
+/// The deployed judge copies the menu's `<<<key>>>` fence with a bracket missing. The key is
+/// still an exact menu member, so an uneven fence must not discard a correct attack call.
+#[test]
+fn unevenly_fenced_node_key_still_matches() {
+    for key in [
+        "<<workload/app/Pod/web>>>",
+        "<<<workload/app/Pod/web>>",
+        "<workload/app/Pod/web>",
+        "workload/app/Pod/web>>>",
+    ] {
+        let reply = serde_json::json!({"assessment": "attack", "reason": "x", "contain": [key]})
+            .to_string();
+        let decision = parse_incident_decision(&reply, &sample_menu());
+        assert_eq!(decision.assessment, Assessment::Attack, "{key}");
+        assert_eq!(decision.cuts.len(), 1, "{key}");
+    }
+}
+
 #[test]
 fn no_attack_with_nonempty_contain_is_uncertain() {
     let reply =
