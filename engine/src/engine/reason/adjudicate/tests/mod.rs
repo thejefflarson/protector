@@ -20,6 +20,7 @@ use std::time::SystemTime;
 
 mod delta;
 mod downstream;
+mod fence_lines;
 mod group_1;
 mod group_2;
 mod group_3;

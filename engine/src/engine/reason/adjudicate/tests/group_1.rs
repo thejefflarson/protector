@@ -164,7 +164,7 @@ fn absent_epss_omits_the_token() {
 
 /// trivy's `title` is the only untrusted free-text that still reaches the
 /// prompt. A title laden with fence/prompt-injection characters cannot close the fence or
-/// inject structure — `fence_list` sanitizes the joined CVE list, so the dangerous chars
+/// inject structure — `fence_list` sanitizes every CVE line, so the dangerous chars
 /// are gone from the rendered prompt.
 #[test]
 fn untrusted_title_cannot_inject_prompt_structure() {
