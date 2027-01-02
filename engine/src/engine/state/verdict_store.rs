@@ -505,18 +505,20 @@ impl VerdictStore {
     }
 
     /// ADR-0023 — snapshot the entry's judged surface + this DECISIVE verdict as its
-    /// new baseline, replacing any prior one. While the entry stays refuted, the new baseline also
-    /// remembers the prior one's context facts (ADR-0045). Called only for a decisive verdict (an `Uncertain`
-    /// never sets a baseline — — so a failed call can never suppress a later re-judge).
+    /// new baseline, replacing any prior one but inheriting its memory of context facts
+    /// (ADR-0045). Called only for a decisive verdict (an `Uncertain` never sets a baseline, so a
+    /// failed call can never suppress a later re-judge).
     /// A subtractive-serve does NOT call this: the baseline stays put so the verdict remains
     /// "valid as of baseline B" until a genuinely additive delta arrives.
     pub fn set_baseline(&self, entry: &str, surface: JudgedSurface, verdict: Verdict) {
         self.update(entry, |e| {
             let surface = match &e.baseline {
-                Some(earlier) if earlier.verdict.is_refuted() && verdict.is_refuted() => {
-                    surface.remembering(&earlier.surface)
-                }
-                _ => surface,
+                Some(earlier) => surface.following(
+                    verdict.is_refuted(),
+                    &earlier.surface,
+                    earlier.verdict.is_refuted(),
+                ),
+                None => surface,
             };
             e.baseline = Some(VerdictBaseline { surface, verdict });
         });

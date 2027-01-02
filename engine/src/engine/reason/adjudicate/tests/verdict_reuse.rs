@@ -91,16 +91,25 @@ impl Pass {
     }
 }
 
-/// Judge every pass but the last with `verdict`, then report whether the last needs a model call.
-fn last_pass_rejudges(verdict: Verdict, passes: &[Pass]) -> bool {
+/// Judge each pass in turn with its verdict, then report whether `last` needs a model call.
+fn rejudges_after(judged: &[(Verdict, Pass)], last: &Pass) -> bool {
     let store = VerdictStore::new();
     let baseline = || store.baseline_for(ENTRY).map(|b| b.surface);
-    let (last, judged) = passes.split_last().expect("at least one pass");
-    for pass in judged {
+    for (verdict, pass) in judged {
         let build = pass.build(baseline().as_ref());
         store.set_baseline(ENTRY, build.surface, verdict.clone());
     }
     last.build(baseline().as_ref()).additive
+}
+
+/// As [`rejudges_after`], with every pass but the last given the same `verdict`.
+fn last_pass_rejudges(verdict: Verdict, passes: &[Pass]) -> bool {
+    let (last, judged) = passes.split_last().expect("at least one pass");
+    let judged: Vec<_> = judged
+        .iter()
+        .map(|pass| (verdict.clone(), pass.clone()))
+        .collect();
+    rejudges_after(&judged, last)
 }
 
 fn refuted() -> Verdict {
@@ -273,6 +282,46 @@ fn nothing_is_remembered_from_an_attack_verdict() {
     ];
     assert!(last_pass_rejudges(Verdict::Confirmed, &passes));
     assert!(!last_pass_rejudges(refuted(), &passes));
+}
+
+#[test]
+fn a_false_alarm_forgets_only_the_facts_it_judged() {
+    let health = on_entry(&[connect("app/web-75d6d6d649-qkjpt:8080 (10.42.6.144)")]);
+    let suspect = on_entry(&[write("/data/payload")]);
+    let report = on_entry(&[exec("/app/report")]);
+    let judged = [
+        (refuted(), suspect.clone()),
+        (refuted(), health.clone()),
+        (Verdict::Exploitable("false alarm".into()), suspect.clone()),
+        (refuted(), report),
+    ];
+    assert!(!rejudges_after(&judged, &health));
+    assert!(rejudges_after(&judged, &suspect));
+}
+
+#[test]
+fn only_the_first_api_server_contact_rejudges() {
+    let quiet = on_downstream(&[("collector-2tx7s", vec![exec("/app/report")])]);
+    let contact =
+        |pod| on_downstream(&[(pod, vec![connect("default/kubernetes:443 (10.43.0.1)")])]);
+    let first = contact("collector-2tx7s");
+    assert!(last_pass_rejudges(
+        refuted(),
+        &[quiet.clone(), first.clone()]
+    ));
+    for returning in ["collector-2tx7s", "collector-vgjgp"] {
+        let passes = [first.clone(), quiet.clone(), contact(returning)];
+        assert!(!last_pass_rejudges(refuted(), &passes), "{returning}");
+    }
+}
+
+#[test]
+fn a_write_to_another_git_branch_reuses_the_verdict() {
+    let before = on_entry(&[write("/clones/1.git/refs/heads/tsan-runtime.lock")]);
+    let after = on_entry(&[write(
+        "/clones/2.git/refs/heads/issue-631-balloon-rock.lock",
+    )]);
+    assert!(!last_pass_rejudges(refuted(), &[before, after]));
 }
 
 #[test]

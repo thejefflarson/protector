@@ -85,6 +85,11 @@ fn write_paths_mask_numbers_and_temp_names() {
             "/clones/2.git/objects/pack/tmp_pack_Zq81xx",
         ),
         ("/keys/service.key.aB3x.tmp", "/keys/service.key.Qr9z.tmp"),
+        (
+            "/clones/907275657.git/refs/heads/tsan-runtime.lock",
+            "/clones/1487850053.git/refs/heads/feature/issue-631.lock",
+        ),
+        ("/src/.git/refs/tags/v1", "/src/.git/refs/tags/release"),
     ] {
         assert_eq!(key(write(a)), key(write(b)), "{a} vs {b}");
     }
@@ -96,6 +101,13 @@ fn different_files_keep_different_keys() {
         ("/data/config.yaml", "/data/users.yaml"),
         ("/data/base/1", "/srv/base/1"),
         ("/data/checkpoint.tmp", "/data/other.tmp"),
+        ("/a.git/refs/heads/x", "/a.git/refs/tags/x"),
+        ("/a.git/refs/heads/x", "/a.git/hooks/post-receive"),
+        (
+            "/a.git/refs/heads/x",
+            "/a.git/refs/heads/../../hooks/post-receive",
+        ),
+        ("/data/refs/heads/x", "/data/refs/heads/y"),
     ] {
         assert_ne!(key(write(a)), key(write(b)), "{a} vs {b}");
     }
@@ -167,6 +179,7 @@ fn ordinary_activity_is_routine() {
         write("/data/x"),
         exec("/app/server"),
         connect("app/db-0:5432 (10.42.0.9)"),
+        connect("default/kubernetes:443 (10.43.0.1)"),
         Behavior::LibraryLoaded {
             name: "libssl.so.3".into(),
         },

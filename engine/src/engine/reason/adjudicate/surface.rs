@@ -72,24 +72,38 @@ impl JudgedSurface {
         }
     }
 
-    /// This surface, also remembering every context fact `earlier` held. Call it only when both
-    /// surfaces were refuted: a fact judged as part of an attack must re-judge when it returns.
+    /// This surface, judged right after `earlier`, with the memory it inherits. Context facts from
+    /// a refuted surface are remembered. Facts on a surface judged to be under attack are not: each
+    /// must re-judge if it returns. Facts that attack verdict never saw stay remembered.
     #[must_use]
-    pub fn remembering(mut self, earlier: &JudgedSurface) -> Self {
-        let held = [
-            &earlier.objectives,
-            &earlier.posture,
-            &earlier.behaviors,
-            &earlier.downstream,
-        ];
-        self.remembered.extend(earlier.remembered.iter().cloned());
-        self.remembered.extend(
-            held.into_iter()
-                .flat_map(|facts| facts.values())
-                .filter(|f| f.routine)
-                .map(|f| f.key.clone()),
-        );
+    pub fn following(
+        mut self,
+        refuted: bool,
+        earlier: &JudgedSurface,
+        earlier_refuted: bool,
+    ) -> Self {
+        self.remembered = earlier.remembered.clone();
+        if earlier_refuted {
+            self.remembered.extend(earlier.context_keys().cloned());
+        }
+        if !refuted {
+            let suspect: BTreeSet<String> = self.context_keys().cloned().collect();
+            self.remembered.retain(|key| !suspect.contains(key));
+        }
         self
+    }
+
+    fn context_keys(&self) -> impl Iterator<Item = &String> {
+        [
+            &self.objectives,
+            &self.posture,
+            &self.behaviors,
+            &self.downstream,
+        ]
+        .into_iter()
+        .flat_map(|facts| facts.values())
+        .filter(|f| f.routine)
+        .map(|f| &f.key)
     }
 
     /// The ADDITIVE delta — facts in `self` (current) that `baseline` (the surface at this entry's

@@ -7,7 +7,7 @@
 
 use crate::engine::graph::Behavior;
 use crate::engine::observe::alarm_class::is_alarming_now;
-use crate::engine::observe::peer_class::foothold_peer;
+use crate::engine::observe::peer_class::is_cloud_metadata;
 
 /// The characters Kubernetes draws generated name suffixes from. It omits vowels, so an ordinary
 /// word almost never consists only of these.
@@ -91,9 +91,13 @@ pub(crate) fn lines(facts: &[Fact]) -> Vec<String> {
 
 /// Whether a behavior is ordinary activity rather than a possible live signal. Anything not listed
 /// (a privilege change, a ptrace attach, a module load, a secret read) is a possible signal.
+///
+/// Contact with the API server is ordinary here although it corroborates a foothold elsewhere:
+/// controllers and node agents reconnect all day, and the prompt tells the model that outbound
+/// connections are normal activity. A workload's first contact is still new.
 fn is_routine(behavior: &Behavior) -> bool {
     let ordinary_kind = match behavior {
-        Behavior::NetworkConnection { .. } => foothold_peer(behavior).is_none(),
+        Behavior::NetworkConnection { peer, .. } => !is_cloud_metadata(peer),
         Behavior::ProcessExec { exe_anon_inode, .. } => !exe_anon_inode,
         Behavior::FileWrite { .. }
         | Behavior::LibraryLoaded { .. }
@@ -145,8 +149,30 @@ fn stable_peer(peer: &str) -> String {
 }
 
 /// Mask the numbers and temp-file names in a written path: `/proc/73349/loginuid` →
-/// `/proc/#/loginuid`, `objects/pack/tmp_pack_KhPHbE` → `objects/pack/tmp*`.
+/// `/proc/#/loginuid`, `objects/pack/tmp_pack_KhPHbE` → `objects/pack/tmp*`. Git ref names are
+/// chosen by whoever pushes, so every ref of one kind is the same fact.
 fn stable_path(path: &str) -> String {
+    if let Some((dir, _name)) = split_git_ref(path) {
+        return format!("{}/*", stable_segments(dir));
+    }
+    stable_segments(path)
+}
+
+/// Split `<repo>.git/refs/heads/<name>` before the ref name. A path containing `..` is left whole:
+/// git forbids it in ref names, and it could point at a file outside `refs`.
+fn split_git_ref(path: &str) -> Option<(&str, &str)> {
+    if path.contains("..") {
+        return None;
+    }
+    ["/refs/heads/", "/refs/remotes/", "/refs/tags/"]
+        .iter()
+        .find_map(|refs| {
+            let at = path.find(&format!(".git{refs}"))? + ".git".len() + refs.len();
+            Some((&path[..at - 1], &path[at..]))
+        })
+}
+
+fn stable_segments(path: &str) -> String {
     path.split('/')
         .map(stable_segment)
         .collect::<Vec<_>>()
