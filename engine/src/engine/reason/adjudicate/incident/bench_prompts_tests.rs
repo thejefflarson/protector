@@ -119,6 +119,29 @@ fn cases() -> Vec<Case> {
             contain: vec![store_key()],
         },
         Case {
+            name: "downstream_alert_among_own_activity",
+            evidence: vec![
+                Saw("store", alert("Terminal shell in container")),
+                Saw("store", connection("10.42.3.9:5432", false)),
+                Saw("web", cluster_peer()),
+            ],
+            contain: vec![store_key()],
+        },
+        Case {
+            name: "entry_several_own_behaviors",
+            evidence: vec![
+                Saw("web", cluster_peer()),
+                Saw("web", connection("203.0.113.9:443", true)),
+                Saw(
+                    "web",
+                    Behavior::FileWrite {
+                        path: "/data/service.key.a1b2.tmp".into(),
+                    },
+                ),
+            ],
+            contain: vec![],
+        },
+        Case {
             name: "both_compromised",
             evidence: vec![
                 LoadedCve("web"),

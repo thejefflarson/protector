@@ -222,12 +222,18 @@ pub(crate) fn fence(value: &str) -> String {
 // below — resolves unchanged.
 pub(crate) use crate::engine::redact::sanitize;
 
+/// Fence each item separately, one per line, so nothing in one item reads as qualifying its
+/// neighbors. Untrusted text cannot fake an extra item: `sanitize` strips both the fence
+/// characters and newlines.
 pub(crate) fn fence_list(values: &[String]) -> String {
     if values.is_empty() {
-        "<<<(none)>>>".into()
-    } else {
-        fence(&values.join(", "))
+        return "<<<(none)>>>".into();
     }
+    values
+        .iter()
+        .map(|value| fence(value))
+        .collect::<Vec<_>>()
+        .join("\n      ")
 }
 
 /// — how the entry reaches an objective, derived from the objective node's
