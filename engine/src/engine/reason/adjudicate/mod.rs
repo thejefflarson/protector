@@ -64,6 +64,11 @@ impl Verdict {
         matches!(self, Verdict::Confirmed | Verdict::Exploitable(_))
     }
 
+    /// Whether the model judged this no breach.
+    pub fn is_refuted(&self) -> bool {
+        matches!(self, Verdict::Refuted(_))
+    }
+
     /// Whether the verdict *promotes* a proven-but-uncorroborated chain to
     /// auto-eligible (ADR-0011) — the model's positive judgement. Only `Exploitable`.
     pub fn promotes(&self) -> bool {
@@ -156,6 +161,7 @@ impl Adjudicator for NullAdjudicator {
 // re-exported here so external paths (`reason::adjudicate::...`) resolve unchanged.
 mod downstream;
 mod evidence;
+mod fact;
 mod guards;
 pub mod incident;
 mod model_call;

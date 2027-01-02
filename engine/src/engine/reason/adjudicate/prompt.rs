@@ -13,8 +13,9 @@ use crate::engine::graph::{Behavior, NodeKey, SecurityGraph};
 use super::Verdict;
 use super::downstream::{self, DownstreamRendered};
 use super::evidence::{
-    entry_findings, objective_outcome, reachable_cve_lines, render_behavior_lines,
+    entry_findings, objective_outcome, reachable_cve_lines, render_behavior_facts,
 };
+use super::fact::{self, Fact, stable_name};
 use super::guards::{fence, fence_list, ns_marker, objective_reach, sanitize};
 use super::incident::Menu;
 use super::surface::{ChangesSince, JudgedSurface};
@@ -217,13 +218,13 @@ fn build_delta_prompt_inner(
     // blocks render, so a downstream-only change (a new CVE two hops in) is a surface addition,
     // not just a prompt addition — closing the trap where the model sees new evidence but the
     // re-judge gate never fires on it.
-    let surface = JudgedSurface::from_lines(
-        &ev.objective_lines,
-        &ev.cves,
-        &ev.secret_lines,
-        &ev.posture_lines,
-        &ev.behavior_lines,
-        &ev.downstream.surface_lines,
+    let surface = JudgedSurface::from_facts(
+        ev.objective_facts.iter().cloned(),
+        ev.cves.iter().map(Fact::evidence),
+        ev.secret_lines.iter().map(Fact::evidence),
+        ev.posture_lines.iter().map(|l| Fact::context(l, l)),
+        ev.behavior_facts.iter().cloned(),
+        ev.downstream.facts.iter().cloned(),
     );
     let changes = surface.additions_since(baseline);
     // ADDITIVE ⇒ re-judge: no baseline yet (first judgment) OR something new appeared. A
@@ -275,8 +276,12 @@ pub struct DeltaBuild {
 struct RenderedEvidence {
     /// CVE evidence lines (sorted + deduped).
     cves: Vec<String>,
+    /// The facts behind `behavior_lines`.
+    behavior_facts: Vec<Fact>,
     /// Observed runtime behavior lines (provider-grouped INTERNET egress + other behaviors).
     behavior_lines: Vec<String>,
+    /// The facts behind `objective_lines`.
+    objective_facts: Vec<Fact>,
     /// Reachable-objective lines with reach/tenancy tags and ATT&CK outcomes.
     objective_lines: Vec<String>,
     /// Exposed-secret lines.
@@ -306,8 +311,9 @@ fn render_evidence(
     // Render the observed behaviors into sorted, deduped prompt lines. Notable execs (shell /
     // package-manager in container) are annotated via engine policy; INTERNET egress
     // is collapsed to a deduped provider set via the offline ASN dataset. See
-    // [`render_behavior_lines`].
-    let behavior_lines = render_behavior_lines(behaviors, asn);
+    // [`render_behavior_facts`].
+    let behavior_facts = render_behavior_facts(behaviors, asn);
+    let behavior_lines = fact::lines(&behavior_facts);
     // No LINE cap: the model sees every observed behavior and every reachable CVE on the entry.
     // The untrusted third-party text WITHIN each line is fenced + sanitized AND hard
     // length-capped — both per-field and against a per-entry aggregate budget (in
@@ -324,7 +330,7 @@ fn render_evidence(
     // Each objective line carries the reach tag and the ATT&CK outcome
     // (tactic: technique) so the model can apply the procedure's authorization and
     // high-severity-outcome branches.
-    let objective_lines: Vec<String> = objectives
+    let objective_facts: Vec<Fact> = objectives
         .iter()
         .map(|(k, a)| {
             // The same-ns/cross-ns marker is only meaningful for [NETWORK] reach (it is the
@@ -342,15 +348,13 @@ fn render_evidence(
             // workload were exploited — never a phrase (e.g. "Unsecured Credentials") that
             // reads as the target already being an exposed/baked-in credential. The reach
             // tag decides the CredentialAccess wording (authorized ⇒ outcome phrasing).
-            format!(
-                "  - {} [{}]{} ({})",
-                sanitize(&k.0),
-                reach,
-                tenant,
-                objective_outcome(reach, a),
-            )
+            let outcome = objective_outcome(reach, a);
+            let render =
+                |name: &str| format!("  - {} [{reach}]{tenant} ({outcome})", sanitize(name));
+            Fact::context(render(&stable_name(&k.0)), render(&k.0))
         })
         .collect();
+    let objective_lines = objective_facts.iter().map(|f| f.line.clone()).collect();
     // The other trivy-operator report kinds. Exposed secrets are EXPLOITATION
     // evidence — a usable credential baked into the image is a real breach primitive — so they
     // join the CVE/runtime case in the breach definition. Misconfigs + RBAC findings are STATIC
@@ -363,7 +367,9 @@ fn render_evidence(
     let downstream = downstream::render_downstream(graph, downstream, asn);
     RenderedEvidence {
         cves,
+        behavior_facts,
         behavior_lines,
+        objective_facts,
         objective_lines,
         secret_lines,
         posture_lines,

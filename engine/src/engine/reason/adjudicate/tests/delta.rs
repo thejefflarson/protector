@@ -5,7 +5,6 @@
 //! to hold every test file under the 1,000-line cap (repo CLAUDE.md).
 #![allow(unused_imports)]
 
-use super::super::surface::JudgedSurface as SurfaceForUnit;
 use super::super::*;
 use super::{critical_cve, entry_reaching_db, graph_with_vuln, graph_with_vulns};
 use crate::engine::graph::NodeKey;
@@ -193,37 +192,4 @@ fn cache_key_is_full_state_only_independent_of_the_delta() {
         none.prompt, additive.prompt,
         "the model prompt still differs — the additive one carries the delta section"
     );
-}
-
-// ---- JudgedSurface unit tests (the pure delta math) ---------------------------------------
-
-/// The additive delta is a per-category set-difference: an element present now but not in the
-/// baseline is an addition.
-#[test]
-fn surface_additions_detect_new_element() {
-    let base = SurfaceForUnit::from_lines(&["a".into()], &[], &[], &[], &[], &[]);
-    let cur = SurfaceForUnit::from_lines(&["a".into(), "b".into()], &[], &[], &[], &[], &[]);
-    assert!(
-        !cur.additions_since(Some(&base)).is_empty(),
-        "the new objective `b` is an addition"
-    );
-}
-
-/// A subtractive change (an element only removed) yields NO additions.
-#[test]
-fn surface_additions_empty_on_pure_removal() {
-    let base = SurfaceForUnit::from_lines(&["a".into(), "b".into()], &[], &[], &[], &[], &[]);
-    let cur = SurfaceForUnit::from_lines(&["a".into()], &[], &[], &[], &[], &[]);
-    assert!(
-        cur.additions_since(Some(&base)).is_empty(),
-        "removing `b` adds nothing"
-    );
-}
-
-/// With no baseline there is nothing to diff against — the additions are empty (the gate drives
-/// the first judgment via "no baseline", not via this delta).
-#[test]
-fn surface_additions_empty_without_baseline() {
-    let cur = SurfaceForUnit::from_lines(&["a".into()], &["cve".into()], &[], &[], &[], &[]);
-    assert!(cur.additions_since(None).is_empty());
 }

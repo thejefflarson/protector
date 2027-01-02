@@ -5,6 +5,7 @@
 //! CLAUDE.md). The raw evidence is read from [`SecurityGraph::entry_evidence`] (the
 //! single source of truth shared with the findings snapshot), then rendered here.
 
+use super::fact::Fact;
 use super::guards::sanitize;
 use crate::engine::graph::attack::{AttackRef, Tactic};
 use crate::engine::graph::{
@@ -18,7 +19,7 @@ use crate::engine::observe::asn::AsnDb;
 use crate::engine::observe::exec_class::annotated_summary;
 // for INTERNET egress render the deduped, sorted PROVIDER set via the offline ASN
 // dataset — cluster peers are untouched.
-use crate::engine::observe::peer_class::internet_egress_line;
+use crate::engine::observe::peer_class::{internet_egress_line, internet_providers};
 
 /// Cap untrusted free-text to keep the prompt small for the CPU-only model. Since the
 /// prompt is the verdict-cache key (hashed), this cap must be DETERMINISTIC —
@@ -30,7 +31,7 @@ const TITLE_CAP: usize = 120;
 /// Per-entry AGGREGATE budget (chars) for ALL untrusted free-text surfaced across ONE
 /// category of an entry's evidence lines — CVEs, findings (secrets+posture), and
 /// observed behavior each thread their OWN fresh instance of this budget (see
-/// [`entry_evidence_budgeted`], [`entry_findings_budgeted`], [`render_behavior_lines`]). Per-field
+/// [`entry_evidence_budgeted`], [`entry_findings_budgeted`], [`render_behavior_facts`]). Per-field
 /// caps bound any ONE field, but a CVE-heavy image (hundreds of CVEs, each at its per-field cap)
 /// — or, per the same reasoning, a workload with many observed behaviors — could still aggregate
 /// an unbounded prompt — the security review's "TOTAL untrusted-evidence budget per entry" gap.
@@ -364,14 +365,14 @@ pub(crate) fn reachable_cve_lines_budgeted(
 /// No line says whether the engine considers the behavior benign: matching no alarm rule is not
 /// proof of that, and weighing the evidence is the judge's job.
 ///
-/// Either way the result is sorted + deduped so behavior order (HashMap/traversal) never
-/// changes the prompt or its verdict-cache hash.
-pub(crate) fn render_behavior_lines(behaviors: &[Behavior], asn: &AsnDb) -> Vec<String> {
+/// Either way the result is sorted, and [`super::fact::lines`] dedups it, so behavior order
+/// (HashMap/traversal) never changes the prompt or its verdict-cache hash.
+pub(crate) fn render_behavior_facts(behaviors: &[Behavior], asn: &AsnDb) -> Vec<Fact> {
     let mut budget = ENTRY_FREETEXT_BUDGET;
-    render_behavior_lines_budgeted(behaviors, asn, &mut budget)
+    render_behavior_facts_budgeted(behaviors, asn, &mut budget)
 }
 
-/// As [`render_behavior_lines`], but draws the free-text budget from a shared external
+/// As [`render_behavior_facts`], but draws the free-text budget from a shared external
 /// `budget` — the behavior-line counterpart of [`entry_evidence_budgeted`] ('s
 /// security-review follow-up): `Behavior::summary` embeds attacker-influenced free-text (an
 /// exec'd path, a file path, a raw peer string) that is fenced+sanitized but was previously
@@ -382,54 +383,56 @@ pub(crate) fn render_behavior_lines(behaviors: &[Behavior], asn: &AsnDb) -> Vec<
 /// the STRUCTURED, low-cardinality behavior KIND alone ([`Behavior::variant_label`]) — the
 /// model never loses that a behavior was observed, only its free-text detail (the same
 /// structural-first stance as a CVE/finding title). The entry's own call
-/// ([`render_behavior_lines`]) threads a fresh [`ENTRY_FREETEXT_BUDGET`], unchanged from
+/// ([`render_behavior_facts`]) threads a fresh [`ENTRY_FREETEXT_BUDGET`], unchanged from
 /// before this budget existed for any evidence short of it; the downstream path
 /// (`downstream::render_downstream`) threads ONE shared incident-wide pool across every node.
-pub(crate) fn render_behavior_lines_budgeted(
+pub(crate) fn render_behavior_facts_budgeted(
     behaviors: &[Behavior],
     asn: &AsnDb,
     budget: &mut usize,
-) -> Vec<String> {
-    // Kept alongside each rendered line so a budget-exhausted line still falls back to its
-    // KIND rather than being dropped outright; the grouped INTERNET-egress line has no single
-    // behavior behind it, so it falls back to the generic "connection" kind.
-    let mut lines: Vec<(String, &str)> = Vec::with_capacity(behaviors.len());
-    if asn.is_empty() {
-        // Degrade to pre-feed behavior: one line per behavior, internet peers as raw IPs.
-        lines.extend(
-            behaviors
-                .iter()
-                .map(|b| (annotated_summary(b), b.variant_label())),
-        );
-    } else {
-        // Collapse INTERNET egress to a provider set; everything else renders as before.
-        let mut internet_peers: Vec<&str> = Vec::new();
-        for behavior in behaviors {
-            match behavior {
-                Behavior::NetworkConnection {
-                    peer,
-                    internet: true,
-                } => internet_peers.push(peer),
-                other => lines.push((annotated_summary(other), other.variant_label())),
+) -> Vec<Fact> {
+    // A line past the budget keeps its KIND rather than being dropped.
+    let mut charge = |line: String, kind: &str| {
+        take_from_budget(cap_untrusted(&line, TITLE_CAP), budget)
+            .unwrap_or_else(|| format!("{kind} (free-text budget exhausted)"))
+    };
+    let mut facts = Vec::with_capacity(behaviors.len());
+    let mut internet_peers: Vec<&str> = Vec::new();
+    for behavior in behaviors {
+        match behavior {
+            // With no ASN dataset, internet peers render one line each, as raw addresses.
+            Behavior::NetworkConnection {
+                peer,
+                internet: true,
+            } if !asn.is_empty() => internet_peers.push(peer),
+            other => {
+                let line = charge(annotated_summary(other), other.variant_label());
+                facts.push(Fact::behavior(other, line));
             }
         }
-        if let Some(line) = internet_egress_line(internet_peers.iter().copied(), asn) {
-            // No single `Behavior` behind the grouped provider line (it summarizes N internet
-            // connections) — `"connection"` matches `Behavior::NetworkConnection`'s own
-            // `variant_label()`, the kind every one of those N behaviors shares.
-            lines.push((line, "connection"));
-        }
     }
-    let mut out: Vec<String> = lines
-        .into_iter()
-        .map(|(line, kind)| {
-            take_from_budget(cap_untrusted(&line, TITLE_CAP), budget)
-                .unwrap_or_else(|| format!("{kind} (free-text budget exhausted)"))
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+    // The providers share one line but are separate facts, so a provider dropping out of the line
+    // does not read as a new destination.
+    if let Some(line) = internet_egress_line(internet_peers.iter().copied(), asn) {
+        let line = charge(line, "connection");
+        facts.extend(
+            internet_providers(internet_peers, asn)
+                .into_iter()
+                .map(|provider| {
+                    Fact::context(format!("internet egress: {provider}"), line.clone())
+                }),
+        );
+        // A contact that could be a live signal also counts on its own, so it is never remembered.
+        facts.extend(
+            behaviors
+                .iter()
+                .filter(|b| matches!(b, Behavior::NetworkConnection { internet: true, .. }))
+                .map(|b| Fact::behavior(b, line.clone()))
+                .filter(|f| !f.routine),
+        );
+    }
+    facts.sort_by(|a, b| (&a.line, &a.key).cmp(&(&b.line, &b.key)));
+    facts
 }
 
 /// Render one non-CVE scanner finding (— exposed secret / misconfig / RBAC) into a

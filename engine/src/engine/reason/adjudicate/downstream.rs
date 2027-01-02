@@ -5,7 +5,7 @@
 //! PER WORKLOAD on the entry's proven paths (`ProvenChain::paths`), reusing the exact same
 //! evidence functions reachable-CVE filter, fencing, and per-field caps the entry's own
 //! block uses (`evidence::{reachable_cve_lines_budgeted, entry_findings_budgeted,
-//! render_behavior_lines_budgeted}`) — no second rendering path to drift from.
+//! render_behavior_facts_budgeted}`) — no second rendering path to drift from.
 //!
 //! Split out of `prompt.rs` purely to keep every file under the 1,000-line cap (repo CLAUDE.md).
 //!
@@ -19,8 +19,9 @@ use crate::engine::graph::{NodeKey, SecurityGraph};
 use crate::engine::observe::asn::AsnDb;
 
 use super::evidence::{
-    entry_findings_budgeted, reachable_cve_lines_budgeted, render_behavior_lines_budgeted,
+    entry_findings_budgeted, reachable_cve_lines_budgeted, render_behavior_facts_budgeted,
 };
+use super::fact::{self, Fact};
 use super::guards::{fence, fence_list};
 
 /// The per-incident AGGREGATE free-text budget (chars) shared across EVERY downstream node
@@ -35,22 +36,21 @@ use super::guards::{fence, fence_list};
 /// peer string — fenced+sanitized but otherwise unbounded) are each charged to their OWN
 /// independent pool of this size — mirroring the entry's own independent `ENTRY_FREETEXT_BUDGET`
 /// pools (`entry_evidence` for CVEs, `entry_findings` for secrets+posture,
-/// `render_behavior_lines` for behaviors).
+/// `render_behavior_facts` for behaviors).
 pub(crate) const INCIDENT_DOWNSTREAM_FREETEXT_BUDGET: usize = 4000;
 
 /// The rendered downstream-evidence section: one block per node (spliced into the prompt) and
-/// the flat set of lines behind them (fed into [`super::surface::JudgedSurface`] so a change
+/// the flat set of facts behind them (fed into [`super::surface::JudgedSurface`] so a change
 /// here is visible to the re-judge gate, not just the prompt — the trap this ticket closes).
 pub(crate) struct DownstreamRendered {
     /// One rendered line per downstream node, in sorted node-key order (deterministic — same
     /// evidence always yields the same blocks in the same order, so the prompt is a stable
     /// verdict-cache key). Either the fenced evidence block or the clean one-line marker.
     pub blocks: Vec<String>,
-    /// The flat, node-prefixed evidence lines behind `blocks` — the surface category
-    /// adds to [`super::surface::JudgedSurface`]. Node-prefixed so the SAME evidence text on two
-    /// different nodes can't collide in the set, and so a node transitioning
-    /// clean→evidence-bearing (or the reverse) reads as a genuine line change.
-    pub surface_lines: Vec<String>,
+    /// The flat, node-prefixed facts behind `blocks` — the downstream category of
+    /// [`super::surface::JudgedSurface`]. Node-prefixed so the same evidence on two different
+    /// workloads can't collide in the set.
+    pub facts: Vec<Fact>,
 }
 
 /// Render the downstream-evidence section for one entry's prompt. `nodes` is the
@@ -75,13 +75,14 @@ pub(crate) fn render_downstream(
     // unbudgeted — harmless on one entry, but multiplied across every downstream node here.
     let mut behavior_budget = INCIDENT_DOWNSTREAM_FREETEXT_BUDGET;
     let mut blocks = Vec::with_capacity(sorted.len());
-    let mut surface_lines = Vec::new();
+    let mut facts = Vec::new();
 
     for node in &sorted {
         let (mut cves, behaviors) = reachable_cve_lines_budgeted(graph, node, &mut cve_budget);
         cves.sort();
         cves.dedup();
-        let behavior_lines = render_behavior_lines_budgeted(&behaviors, asn, &mut behavior_budget);
+        let behavior_facts = render_behavior_facts_budgeted(&behaviors, asn, &mut behavior_budget);
+        let behavior_lines = fact::lines(&behavior_facts);
         let (mut secret_lines, mut posture_lines) =
             entry_findings_budgeted(graph, node, &mut finding_budget);
         secret_lines.sort();
@@ -103,22 +104,23 @@ pub(crate) fn render_downstream(
             blocks.push(format!("  - {name}: no evidence observed."));
         }
 
-        // Node-prefixed surface lines (see the struct doc): a category on ONE node must never
-        // be conflated with the same text on another node, and a clean node still needs a line
-        // so the transition clean→evidenced is a detectable addition (not just an absence
-        // becoming a presence with nothing to diff against).
-        let prefix = |line: &str| format!("{}: {}", node.0, line);
-        surface_lines.extend(cves.iter().map(|l| prefix(l)));
-        surface_lines.extend(secret_lines.iter().map(|l| prefix(l)));
-        surface_lines.extend(behavior_lines.iter().map(|l| prefix(l)));
-        surface_lines.extend(posture_lines.iter().map(|l| prefix(l)));
-        if !evidenced {
-            surface_lines.push(format!("{}: no evidence observed", node.0));
-        }
+        // Every node carries one presence fact whether or not it has evidence, so a hop joining the
+        // path is new but a known hop's evidence ageing out is not.
+        let status = if evidenced {
+            "reachable on a proven path"
+        } else {
+            "no evidence observed"
+        };
+        facts.push(Fact::context("on path", status).on_node(&node.0));
+        let evidence = cves.iter().chain(&secret_lines).map(Fact::evidence);
+        let posture = posture_lines.iter().map(|l| Fact::context(l, l));
+        facts.extend(
+            evidence
+                .chain(posture)
+                .chain(behavior_facts)
+                .map(|f| f.on_node(&node.0)),
+        );
     }
 
-    DownstreamRendered {
-        blocks,
-        surface_lines,
-    }
+    DownstreamRendered { blocks, facts }
 }
