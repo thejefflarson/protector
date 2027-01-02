@@ -18,72 +18,95 @@
 //!
 //! CORRECTNESS (non-negotiable, security-relevant): the full current state ALWAYS stays in the
 //! prompt — the delta only DIRECTS attention, it never REPLACES the state. And the gate fails
-//! toward re-judging: the diff is a set-difference over the rendered lines, so a modified element
-//! (a CVE whose CVSS escalated, an objective whose reach tag changed) reads as a removed-old +
-//! added-new pair and the added-new counts as an addition ⇒ re-judge. Only a provably pure
-//! removal is ever skipped.
+//! toward re-judging: a modified element (a CVE whose CVSS escalated, an objective whose reach tag
+//! changed) has a new key, so it counts as an addition ⇒ re-judge.
+//!
+//! Two things are NOT additions (ADR-0045): a context fact that differs only in a generated name
+//! or number, and a context fact that aged out and came back while the entry stayed refuted.
+//! Possible exploitation evidence gets neither allowance.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// One entry's judged surface: the sorted key-sets the re-judge gate diffs across passes. Each
-/// set holds the EXACT rendered evidence lines the prompt carries for that category, so the
-/// baseline↔current diff is over the same text the model reasons about (ADR-0023's "same proven
-/// graph" requirement). Bounded by the entry's proven surface — the same bound the prompt (and
-/// the LRU that already stores whole prompts) is under; one snapshot per entry, replaced
-/// on each decisive verdict, so it never grows across passes.
+use super::fact::Fact;
+
+type Facts = BTreeMap<String, Fact>;
+
+/// One entry's judged surface: the facts the re-judge gate diffs across passes, by category and
+/// keyed by [`Fact::key`]. Each fact holds the exact line the prompt carries, so what the gate
+/// calls new is what the model is shown as new.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JudgedSurface {
-    objectives: BTreeSet<String>,
-    cves: BTreeSet<String>,
-    secrets: BTreeSet<String>,
-    posture: BTreeSet<String>,
-    behaviors: BTreeSet<String>,
-    /// The downstream-workload evidence lines — projected from the SAME node-prefixed
-    /// lines the downstream prompt blocks render (`downstream::render_downstream`). This is the
-    /// category that closes the trap: without it, a downstream-only change (a new CVE two hops
-    /// in) is visible to the model in the PROMPT but invisible to the re-judge gate, so the
-    /// layer-2 subtractive-delta hold would silently keep serving the prior (stale) verdict.
-    downstream: BTreeSet<String>,
+    objectives: Facts,
+    cves: Facts,
+    secrets: Facts,
+    posture: Facts,
+    behaviors: Facts,
+    /// Evidence on the workloads along the entry's proven paths. Without this category a change
+    /// two hops in would reach the prompt but never trigger the re-judge that reads it.
+    downstream: Facts,
+    /// Keys of context facts judged earlier and since aged out.
+    remembered: BTreeSet<String>,
 }
 
 impl JudgedSurface {
-    /// Project the surface from the already-rendered prompt evidence lines (the SAME vectors
-    /// the full-state prompt interpolates), so a change visible to the model is a change the
-    /// surface records. Deterministic: the inputs are already sorted+deduped, and a `BTreeSet`
-    /// re-sorts regardless.
-    pub(super) fn from_lines(
-        objectives: &[String],
-        cves: &[String],
-        secrets: &[String],
-        posture: &[String],
-        behaviors: &[String],
-        downstream: &[String],
+    /// Project the surface from the facts behind the prompt's own evidence lines.
+    pub(super) fn from_facts(
+        objectives: impl IntoIterator<Item = Fact>,
+        cves: impl IntoIterator<Item = Fact>,
+        secrets: impl IntoIterator<Item = Fact>,
+        posture: impl IntoIterator<Item = Fact>,
+        behaviors: impl IntoIterator<Item = Fact>,
+        downstream: impl IntoIterator<Item = Fact>,
     ) -> Self {
-        let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<String>>();
+        fn keyed(facts: impl IntoIterator<Item = Fact>) -> Facts {
+            facts.into_iter().map(|f| (f.key.clone(), f)).collect()
+        }
         Self {
-            objectives: set(objectives),
-            cves: set(cves),
-            secrets: set(secrets),
-            posture: set(posture),
-            behaviors: set(behaviors),
-            downstream: set(downstream),
+            objectives: keyed(objectives),
+            cves: keyed(cves),
+            secrets: keyed(secrets),
+            posture: keyed(posture),
+            behaviors: keyed(behaviors),
+            downstream: keyed(downstream),
+            remembered: BTreeSet::new(),
         }
     }
 
-    /// The ADDITIVE delta — elements present in `self` (current) but absent from `baseline` (the
-    /// surface at this entry's last decisive verdict). With NO baseline (first judgment) there is
-    /// nothing to diff against, so this is empty: the full state is itself the baseline, and the
-    /// re-judge is driven by "no decisive baseline exists yet" in the gate, not by this delta.
-    ///
-    /// Fail-safe by construction: a set-DIFFERENCE, so any element newly present — including a
-    /// mutated element, which appears as a NEW line the baseline lacks — is an addition. Purely
-    /// removed elements never appear here, so only a provable pure removal yields an empty delta.
+    /// This surface, also remembering every context fact `earlier` held. Call it only when both
+    /// surfaces were refuted: a fact judged as part of an attack must re-judge when it returns.
+    #[must_use]
+    pub fn remembering(mut self, earlier: &JudgedSurface) -> Self {
+        let held = [
+            &earlier.objectives,
+            &earlier.posture,
+            &earlier.behaviors,
+            &earlier.downstream,
+        ];
+        self.remembered.extend(earlier.remembered.iter().cloned());
+        self.remembered.extend(
+            held.into_iter()
+                .flat_map(|facts| facts.values())
+                .filter(|f| f.routine)
+                .map(|f| f.key.clone()),
+        );
+        self
+    }
+
+    /// The ADDITIVE delta — facts in `self` (current) that `baseline` (the surface at this entry's
+    /// last decisive verdict) neither holds nor remembers. With NO baseline (first judgment) this
+    /// is empty: the re-judge is driven by "no decisive baseline exists yet" in the gate.
     pub(super) fn additions_since(&self, baseline: Option<&JudgedSurface>) -> ChangesSince {
         let Some(base) = baseline else {
             return ChangesSince::default();
         };
-        let diff = |cur: &BTreeSet<String>, old: &BTreeSet<String>| {
-            cur.difference(old).cloned().collect::<Vec<String>>()
+        let diff = |current: &Facts, old: &Facts| {
+            let new: BTreeSet<String> = current
+                .values()
+                .filter(|f| !old.contains_key(&f.key))
+                .filter(|f| !(f.routine && base.remembered.contains(&f.key)))
+                .map(|f| f.line.clone())
+                .collect();
+            new.into_iter().collect::<Vec<String>>()
         };
         ChangesSince {
             objectives: diff(&self.objectives, &base.objectives),
@@ -108,8 +131,7 @@ pub struct ChangesSince {
     posture: Vec<String>,
     behaviors: Vec<String>,
     /// Downstream-workload evidence additions — a newly-appeared CVE/secret/behavior
-    /// on a workload on the entry's proven paths, or a downstream node transitioning
-    /// clean→evidence-bearing.
+    /// on a workload on the entry's proven paths, or a workload newly on those paths.
     downstream: Vec<String>,
 }
 

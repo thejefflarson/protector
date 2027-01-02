@@ -265,7 +265,7 @@ pub struct VerdictEntry {
     /// that could suppress a later re-judge. In-memory only: a restart re-seeds the LRU from the
     /// journal but NOT the baseline, so a post-restart entry re-judges once (fail
     /// toward re-judging) before its baseline is re-established. Bounded — one snapshot per
-    /// entry, replaced each decisive verdict, sized by the entry's proven surface.
+    /// entry, sized by its proven surface plus the distinct context facts judged while refuted.
     pub baseline: Option<VerdictBaseline>,
     /// The last verdict summary journaled + notified for this entry — the dedup key
     /// (formerly `journaled_verdicts`), so a steady-state cluster writes/notifies once
@@ -505,12 +505,19 @@ impl VerdictStore {
     }
 
     /// ADR-0023 — snapshot the entry's judged surface + this DECISIVE verdict as its
-    /// new baseline, replacing any prior one. Called only for a decisive verdict (an `Uncertain`
+    /// new baseline, replacing any prior one. While the entry stays refuted, the new baseline also
+    /// remembers the prior one's context facts (ADR-0045). Called only for a decisive verdict (an `Uncertain`
     /// never sets a baseline — — so a failed call can never suppress a later re-judge).
     /// A subtractive-serve does NOT call this: the baseline stays put so the verdict remains
     /// "valid as of baseline B" until a genuinely additive delta arrives.
     pub fn set_baseline(&self, entry: &str, surface: JudgedSurface, verdict: Verdict) {
         self.update(entry, |e| {
+            let surface = match &e.baseline {
+                Some(earlier) if earlier.verdict.is_refuted() && verdict.is_refuted() => {
+                    surface.remembering(&earlier.surface)
+                }
+                _ => surface,
+            };
             e.baseline = Some(VerdictBaseline { surface, verdict });
         });
     }

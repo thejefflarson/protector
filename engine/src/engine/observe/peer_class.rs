@@ -158,6 +158,17 @@ fn attribute_internet_peer(peer: &str, asn: &AsnDb) -> String {
         .unwrap_or_else(|| peer.to_string())
 }
 
+/// The sorted, deduped providers behind a set of INTERNET egress peers.
+pub fn internet_providers<'a>(
+    peers: impl IntoIterator<Item = &'a str>,
+    asn: &AsnDb,
+) -> BTreeSet<String> {
+    peers
+        .into_iter()
+        .map(|peer| attribute_internet_peer(peer, asn))
+        .collect()
+}
+
 /// Collapse a set of INTERNET egress peers into ONE deterministic line grouped by PROVIDER
 /// : `INTERNET egress: Amazon [AS16509], GitHub [AS36459], OVH SAS [AS16276]`. This
 /// is both the feature (the adjudicator sees WHICH provider a workload egresses to — the
@@ -172,10 +183,7 @@ pub fn internet_egress_line<'a>(
     peers: impl IntoIterator<Item = &'a str>,
     asn: &AsnDb,
 ) -> Option<String> {
-    let providers: BTreeSet<String> = peers
-        .into_iter()
-        .map(|peer| attribute_internet_peer(peer, asn))
-        .collect();
+    let providers = internet_providers(peers, asn);
     if providers.is_empty() {
         return None;
     }

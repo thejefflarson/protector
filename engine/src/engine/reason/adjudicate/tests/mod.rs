@@ -26,6 +26,7 @@ mod group_2;
 mod group_3;
 mod reach_absence;
 mod sections;
+mod verdict_reuse;
 
 /// The (objective, technique) list for a chain — the shape `judge` now takes.
 pub(super) fn objectives_of(chain: &ProvenChain) -> Vec<(NodeKey, AttackRef)> {
