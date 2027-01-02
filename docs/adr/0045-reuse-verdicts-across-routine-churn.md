@@ -29,18 +29,24 @@ The re-judge gate compares **facts**, each with a key, instead of rendered lines
 
 1. **Context facts** are those the prompt already tells the model are never a breach by themselves:
    reachable objectives, posture findings, a hop's presence on the path, and ordinary connections,
-   file writes, execs and library loads. Their keys mask Kubernetes-generated suffixes, numbers and
-   temp-file names.
+   file writes, execs and library loads. Their keys mask Kubernetes-generated suffixes, numbers,
+   temp-file names and git ref names.
 2. **Context facts are remembered.** While an entry stays refuted, its baseline keeps the keys of
    context facts that have aged out, so their return is not new.
 3. **Possible exploitation evidence gets neither allowance.** An alert, a notable exec, a sensitive
    write, a secret read, a privilege change, a ptrace attach, a module load, an anonymous-inode
-   exec, a contact with cloud metadata or the API server, a loaded CVE and a baked-in secret are
-   compared exactly. If one disappears and returns after a later judgment, it is judged again.
+   exec, a contact with cloud metadata, a loaded CVE and a baked-in secret are compared exactly. If one disappears and returns after a later judgment, it is judged again.
 4. **The prompt does not change.** The model still reads the full current state with exact names.
 
-Nothing is remembered from an entry judged to be under attack, and restarting the engine forgets
-everything.
+An attack verdict forgets the context facts it judged, so each re-judges if it returns. Facts it
+never saw stay remembered: otherwise one false alarm makes the entry relearn its whole routine.
+Restarting the engine forgets everything.
+
+Contact with the API server is a context fact here although it corroborates a foothold elsewhere
+(`peer_class::foothold_peer`), which this does not change. Controllers and node agents reconnect all
+day, and the prompt calls outbound connections normal activity, so asking again cannot change the
+answer. In a snapshot on 2027-01-02, 7 of 12 entries had last been re-judged on a list that included
+it.
 
 ## Consequences
 
@@ -49,6 +55,9 @@ everything.
   reach as one already judged, does not trigger a call.
 - An ordinary file write that differs from a judged one only by a number does not trigger a call.
   Executing that file does, because exec paths are compared exactly.
+- A workload's first API-server contact triggers a call; later ones, including from its replicas, do
+  not. An attacker using a workload that already talks to the API server is caught by other evidence,
+  not by the connection.
 - A combination of context facts never seen together does not trigger a call if each was judged
   before. Evidence that would turn the combination into a breach still does.
 - A name that only looks generated, such as `app-https` (five letters, no vowels), is masked too. The
