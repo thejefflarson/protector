@@ -88,7 +88,7 @@ MODEL_ENDPOINT="${PROTECTOR_E2E_MODEL:-http://host.docker.internal:11434/v1/chat
 # so (otherwise it's skipped, not failed).
 MODEL_PROBE_URL="${PROTECTOR_E2E_MODEL_PROBE:-http://localhost:11434/api/tags}"
 model_available() {
-  curl -fsS --max-time 5 "$MODEL_PROBE_URL" 2>/dev/null | grep -q "$MODEL_NAME"
+  curl -fsS --max-time 5 "$MODEL_PROBE_URL" 2>/dev/null | has_line "$MODEL_NAME"
 }
 
 # Isolate the kubeconfig to a throwaway file so a caller's multi-path KUBECONFIG
@@ -145,6 +145,11 @@ pf_reset() {
 }
 
 # --- predicates ---------------------------------------------------------------
+# Whether stdin has a matching line. Reads to the end, unlike `grep -q`, which exits at the first
+# match: with output still to come, that fails the writer with a broken pipe, and `pipefail` then
+# reports the match as a miss.
+has_line() { grep "$@" >/dev/null; }
+
 # The engine has proven the web→session-key attack chain this run. The engine has no read API
 # (its output state is in-memory; a presentation layer is being redesigned), so we observe the
 # per-chain proof log line — the synchronization signal that this chain is now provable — before
@@ -157,11 +162,11 @@ pf_reset() {
 # the single summary line scrolls out of a 400-line tail long before we poll — the assertion timed
 # out even though the chain proved minutes earlier (the timeout was a red herring). Matching the
 # exact `proven chain entry=…/web objective=…/session-key` line on the whole log is both
-# window-proof (grep -q short-circuits on first match) and a stronger assertion: it proves THE
+# window-proof and a stronger assertion: it proves THE
 # chain, not merely that some pass ran.
 chains_proven() {
   kubectl -n "$NS" logs deploy/protector 2>/dev/null \
-    | grep -qE 'proven chain .*entry=workload/app/Pod/web .*objective=secret/app/session-key'
+    | has_line -E 'proven chain .*entry=workload/app/Pod/web .*objective=secret/app/session-key'
 }
 
 post_alert() {
@@ -194,11 +199,11 @@ managed_np_absent()  { [ -z "$(managed_np_name)" ]; }
 # same defensive shape `chains_proven` already uses for its own log-line assertion.
 mitigation_proposed_for_web() {
   kubectl -n "$NS" logs deploy/protector 2>/dev/null \
-    | grep 'mitigation proposed' | grep -q 'workload/app/Pod/web'
+    | grep 'mitigation proposed' | has_line 'workload/app/Pod/web'
 }
 mitigation_retired_for_web() {
   kubectl -n "$NS" logs deploy/protector 2>/dev/null \
-    | grep 'mitigation retired' | grep -q 'workload/app/Pod/web'
+    | grep 'mitigation retired' | has_line 'workload/app/Pod/web'
 }
 
 # Hard mode can apply MORE than one managed policy at once (ADR-0022), so an
@@ -223,7 +228,7 @@ managed_np_roles() {
   kubectl -n "$APP_NS" get networkpolicy -l app.kubernetes.io/managed-by=protector \
     -o jsonpath='{range .items[*]}{.spec.podSelector.matchLabels.role}{"\n"}{end}' 2>/dev/null
 }
-managed_np_for()        { managed_np_roles | grep -qx "$1"; }
+managed_np_for()        { managed_np_roles | has_line -x "$1"; }
 managed_np_for_absent() { ! managed_np_for "$1"; }
 
 # cert-manager's Deployment going Available does NOT mean its admission webhook is
@@ -700,7 +705,7 @@ if model_available; then
   # verdict for the entry — the model's reasoning behind the cut.
   model_judged_exploitable() {
     kubectl -n "$NS" logs deploy/protector --tail=400 2>/dev/null \
-      | grep -i 'adjudicated entry' | grep -qi 'exploitable'
+      | grep -i 'adjudicated entry' | has_line -i 'exploitable'
   }
   wait_until "engine logs an exploitable verdict for the foothold" 30 model_judged_exploitable
   pass "engine logged an exploitable verdict — the foothold was promoted because the model judged it exploitable"
